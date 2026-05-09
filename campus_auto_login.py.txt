@@ -1,0 +1,167 @@
+import time
+import socket
+import requests
+import logging
+import os
+import urllib3
+
+# ================= 配置区域 =================
+CONFIG = {
+    # 把你浏览器抓包得到的 login URL 放这里
+    # 注意：把 wlan_user_ip=xxx 改成 wlan_user_ip={ip_addr}
+    "BASE_LOGIN_URL": (
+        "https://auth.cqcai.edu.cn:802/eportal/portal/login?"
+        "callback=dr1004&login_method=1&is_base64encode=1&"
+        "user_account=这里换成你抓包得到的user_account&"
+        "user_password=这里换成你抓包得到的user_password&"
+        "wlan_user_ip={ip_addr}&"
+        "wlan_user_ipv6=&"
+        "wlan_user_mac=这里换成你的网卡MAC&"
+        "wlan_ac_ip=192.168.200.1&"
+        "wlan_ac_name=NE40E-X16A&"
+        "authex_enable=undefined&"
+        "jsVersion=4.2.1&terminal_type=1&"
+        "lang=zh-cn&lang=zh"
+    ),
+
+    # 网络检测目标
+    "TEST_HOST": "114.114.114.114",
+    "TEST_PORT": 53,
+
+    # 检测间隔，单位秒
+    "CHECK_INTERVAL": 60
+}
+
+LOG_FILE = "network_monitor.log"
+
+logging.basicConfig(
+    filename=LOG_FILE,
+    level=logging.INFO,
+    format="%(asctime)s - [%(levelname)s] - %(message)s",
+    encoding="utf-8"
+)
+
+
+def get_local_ip():
+    """
+    获取当前本机出口 IPv4 地址。
+    这里不是真的访问 8.8.8.8，只是借助系统路由判断本机使用哪个网卡出口。
+    """
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect(("8.8.8.8", 80))
+        ip = sock.getsockname()[0]
+        sock.close()
+        return ip
+    except Exception as e:
+        logging.error(f"获取本地 IP 失败: {e}")
+        return None
+
+
+def check_internet():
+    """
+    检测网络是否可用。
+    这里使用 TCP 连接检测 DNS 服务器端口。
+    """
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(3)
+        sock.connect((CONFIG["TEST_HOST"], CONFIG["TEST_PORT"]))
+        sock.close()
+        return True
+    except Exception:
+        return False
+
+
+def login_campus_network():
+    """
+    执行校园网登录。
+    """
+    current_ip = get_local_ip()
+
+    if not current_ip:
+        print("无法获取本机 IP，本次跳过登录。")
+        logging.error("无法获取本机 IP，本次跳过登录。")
+        return False
+
+    final_url = CONFIG["BASE_LOGIN_URL"].format(ip_addr=current_ip)
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": "https://auth.cqcai.edu.cn:802/"
+    }
+
+    try:
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+        print(f"当前本机 IP：{current_ip}")
+        print("正在发送校园网认证请求...")
+
+        logging.info(f"当前本机 IP: {current_ip}")
+        logging.info("正在发送校园网认证请求。")
+
+        response = requests.get(
+            final_url,
+            headers=headers,
+            timeout=10,
+            verify=False
+        )
+
+        logging.info(f"认证服务器状态码: {response.status_code}")
+        logging.info(f"认证服务器返回内容前200字符: {response.text[:200]}")
+
+        if response.status_code == 200:
+            print("认证请求已发送，等待网络恢复...")
+            return True
+        else:
+            print(f"认证请求失败，状态码：{response.status_code}")
+            return False
+
+    except Exception as e:
+        print(f"发送认证请求失败：{e}")
+        logging.error(f"发送认证请求失败: {e}")
+        return False
+
+
+def main():
+    print("校园网自动检测脚本已启动")
+    print(f"日志文件位置：{os.path.abspath(LOG_FILE)}")
+
+    logging.info("========== 校园网自动检测脚本启动 ==========")
+
+    while True:
+        try:
+            if check_internet():
+                now = time.strftime("%Y-%m-%d %H:%M:%S")
+                print(f"[{now}] 网络正常")
+            else:
+                now = time.strftime("%Y-%m-%d %H:%M:%S")
+                print(f"[{now}] 检测到断网，尝试重新认证...")
+                logging.warning("检测到断网，准备重新认证。")
+
+                login_campus_network()
+
+                time.sleep(5)
+
+                if check_internet():
+                    print("网络已恢复")
+                    logging.info("网络已恢复。")
+                else:
+                    print("重连失败，请查看日志。")
+                    logging.error("认证后仍然无法联网。")
+
+            time.sleep(CONFIG["CHECK_INTERVAL"])
+
+        except KeyboardInterrupt:
+            print("脚本已手动停止。")
+            logging.info("脚本被用户手动停止。")
+            break
+
+        except Exception as e:
+            print(f"程序发生异常：{e}")
+            logging.critical(f"程序发生未知异常: {e}")
+            time.sleep(10)
+
+
+if __name__ == "__main__":
+    main()
